@@ -388,14 +388,14 @@ func (s *AuthService) ResetPassword(
 	)
 }
 
-// ChangePhoneNumber updates partial the user's phone number in app_users table
-func (s *AuthService) ChangePhoneNumber(ctx context.Context, user *models.AppUser, phone string) error {
-	if strings.HasPrefix(phone, "0") {
-		phone = "62" + phone[1:]
+// ChangePhoneNumber rejects legacy local profile updates. Employee profile data
+// is owned by Central SSO.
+func (s *AuthService) ChangePhoneNumber(context.Context, *models.AppUser, string) error {
+	return &AuthError{
+		StatusCode: http.StatusConflict,
+		Code:       "PROFILE_MANAGED_BY_SSO",
+		Message:    "employee profile is managed by Central SSO",
 	}
-
-	_, err := s.users.UpdatePhone(ctx, user.ID, phone)
-	return err
 }
 
 func (s *AuthService) SSOBaseURL() string {

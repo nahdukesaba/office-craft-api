@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -21,8 +22,17 @@ func NewUserRepository(pool *pgxpool.Pool) *UserRepository {
 const silapetUserColumns = `
 	u.id,
 	u.email,
-	u.full_name,
-	u.phone,
+	COALESCE(p.full_name, ''),
+	p.phone,
+	(
+		COALESCE(BTRIM(p.full_name), '') <> ''
+		AND COALESCE(BTRIM(p.phone), '') <> ''
+		AND COALESCE(BTRIM(p.golongan), '') <> ''
+		AND (
+			COALESCE(BTRIM(p.nip), '') <> ''
+			OR COALESCE(BTRIM(p.nik), '') <> ''
+		)
+	),
 	m.role,
 	m.status,
 	u.created_at,
@@ -31,12 +41,22 @@ const silapetUserColumns = `
 
 const silapetUserJoin = `
 	FROM public.app_users u
+	LEFT JOIN public.app_pegawai p
+		ON p.app_user_id = u.id
+		AND p.deleted_at IS NULL
 	JOIN public.app_memberships m
 		ON m.app_user_id = u.id
 		AND m.deleted_at IS NULL
 	JOIN public.applications a
 		ON a.id = m.application_id
 		AND a.is_active = TRUE
+`
+
+const upsertAppUserSQL = `
+	INSERT INTO public.app_users (id, email)
+	VALUES ($1, $2)
+	ON CONFLICT (id) DO UPDATE
+	SET email = EXCLUDED.email
 `
 
 func scanUser(row pgx.Row) (*models.AppUser, error) {
@@ -47,6 +67,7 @@ func scanUser(row pgx.Row) (*models.AppUser, error) {
 		&u.Email,
 		&u.FullName,
 		&u.Phone,
+		&u.ProfileComplete,
 		&u.Role,
 		&u.Status,
 		&u.CreatedAt,
@@ -58,8 +79,8 @@ func scanUser(row pgx.Row) (*models.AppUser, error) {
 	return &u, nil
 }
 
-// Upsert creates/updates the central identity profile and ensures a SILAPET
-// membership exists.
+// Upsert creates/updates the central identity and ensures a SILAPET membership
+// exists. Employee profile fields remain owned by Central SSO.
 //
 // role/status are only used when the SILAPET membership is first created.
 // Existing membership authorization is never overwritten by login/register
@@ -98,31 +119,9 @@ func (r *UserRepository) Upsert(
 
 	_, err = tx.Exec(
 		ctx,
-		`
-			INSERT INTO public.app_users (
-				id,
-				email,
-				full_name,
-				phone
-			)
-			VALUES ($1, $2, $3, $4)
-			ON CONFLICT (id) DO UPDATE
-			SET email = EXCLUDED.email,
-			    full_name = CASE
-			        WHEN public.app_users.full_name = ''
-			        THEN EXCLUDED.full_name
-			        ELSE public.app_users.full_name
-			    END,
-			    phone = CASE
-			        WHEN public.app_users.phone IS NULL
-			        THEN EXCLUDED.phone
-			        ELSE public.app_users.phone
-			    END
-		`,
+		upsertAppUserSQL,
 		id,
 		email,
-		fullName,
-		phone,
 	)
 	if err != nil {
 		return nil, err
@@ -579,32 +578,15 @@ func (r *UserRepository) ListAdmins(
 	return out, rows.Err()
 }
 
-// UpdatePhone changes the central profile field, then returns the SILAPET
-// projection so role/status still come from app_memberships.
+var ErrProfileManagedBySSO = errors.New("employee profile is managed by Central SSO")
+
+// UpdatePhone is retained for compatibility but never mutates Central profile
+// data. Callers must redirect users to Central SSO instead.
 func (r *UserRepository) UpdatePhone(
 	ctx context.Context,
 	id, phone string,
 ) (*models.AppUser, error) {
-	tag, err := r.pool.Exec(
-		ctx,
-		`
-			UPDATE public.app_users
-			SET phone = $1
-			WHERE id = $2
-			  AND deleted_at IS NULL
-		`,
-		phone,
-		id,
-	)
-	if err != nil {
-		return nil, err
-	}
-
-	if tag.RowsAffected() == 0 {
-		return nil, nil
-	}
-
-	return r.GetByID(ctx, id)
+	return nil, ErrProfileManagedBySSO
 }
 
 func (r *UserRepository) ListApprovedApplications(

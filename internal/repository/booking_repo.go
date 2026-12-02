@@ -47,6 +47,16 @@ const bookingColumns = `
 	b.id, b.resource_id, b.user_id, b.start_time, b.end_time, b.status, b.purpose, b.admin_notes, b.created_at, b.updated_at
 `
 
+const bookingUserSearchFilter = ` AND b.user_id IN (
+	SELECT u.id
+	FROM public.app_users u
+	LEFT JOIN public.app_pegawai p
+		ON p.app_user_id = u.id
+		AND p.deleted_at IS NULL
+	WHERE u.deleted_at IS NULL
+	  AND (p.full_name ILIKE $%d OR u.email ILIKE $%d)
+)`
+
 func populateDerived(b *models.Booking) {
 	b.Date = utils.DateOnlyJakarta(b.StartTime).Format("2006-01-02")
 	b.EndDate = utils.DateOnlyJakarta(b.EndTime).Format("2006-01-02")
@@ -307,7 +317,7 @@ func (r *BookingRepository) List(ctx context.Context, f BookingFilter) ([]models
 		argN++
 	}
 	if f.Search != "" {
-		where += fmt.Sprintf(` AND b.user_id IN (SELECT u.id FROM public.app_users u WHERE u.deleted_at IS NULL AND (u.full_name ILIKE $%d OR u.email ILIKE $%d))`, argN, argN)
+		where += fmt.Sprintf(bookingUserSearchFilter, argN, argN)
 		args = append(args, likeContains(f.Search))
 		argN++
 	}
