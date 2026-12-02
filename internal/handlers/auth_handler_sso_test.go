@@ -212,7 +212,7 @@ func TestDirectLoginCreatesHttpOnlyAppSessionWithoutExposingTokens(t *testing.T)
 
 	users := &fakeHandlerAuthUsers{user: &models.AppUser{
 		ID: handlerTestAppUserID, Email: "employee@example.com", FullName: "Employee",
-		Role: models.RoleAdmin, Status: models.UserStatusApproved,
+		ProfileComplete: true, Role: models.RoleAdmin, Status: models.UserStatusApproved,
 	}}
 	manager, err := services.NewAppSessionManager(base64.StdEncoding.EncodeToString([]byte("01234567890123456789012345678901")), false, time.Hour)
 	if err != nil {
@@ -230,6 +230,9 @@ func TestDirectLoginCreatesHttpOnlyAppSessionWithoutExposingTokens(t *testing.T)
 	body, _ := io.ReadAll(response.Body)
 	if response.StatusCode != http.StatusOK || strings.Contains(string(body), "central-access") || strings.Contains(string(body), "central-refresh") || strings.Contains(string(body), "sid") {
 		t.Fatalf("sensitive auth material exposed: status=%d body=%s", response.StatusCode, body)
+	}
+	if !strings.Contains(string(body), `"profileComplete":true`) {
+		t.Fatalf("session response missing profileComplete: %s", body)
 	}
 	var sessionCookie *http.Cookie
 	for _, cookie := range response.Cookies() {
@@ -533,10 +536,11 @@ func TestRequestAccessApprovedKeepsCompatibleConflict(t *testing.T) {
 
 func TestMeResolvesInternalAppUserID(t *testing.T) {
 	users := &fakeHandlerAuthUsers{user: &models.AppUser{
-		ID:     handlerTestAppUserID,
-		Email:  "employee@example.com",
-		Role:   models.RoleUser,
-		Status: models.UserStatusApproved,
+		ID:              handlerTestAppUserID,
+		Email:           "employee@example.com",
+		ProfileComplete: true,
+		Role:            models.RoleUser,
+		Status:          models.UserStatusApproved,
 	}}
 	handler := NewAuthHandler(nil, users)
 	app := fiber.New()
@@ -566,6 +570,9 @@ func TestMeResolvesInternalAppUserID(t *testing.T) {
 		if _, exists := payload[forbidden]; exists {
 			t.Fatalf("current user response exposed %q", forbidden)
 		}
+	}
+	if complete, ok := payload["profileComplete"].(bool); !ok || !complete {
+		t.Fatalf("current user response missing profileComplete: %#v", payload)
 	}
 }
 

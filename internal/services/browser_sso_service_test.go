@@ -53,7 +53,7 @@ func testSilapetSSOService(serverURL string) (*AuthService, *fakeSilapetSSOFlowS
 		SSORedirectURI:           "http://localhost:8081/auth/sso/callback",
 		SSOPostLogoutRedirectURI: "http://localhost:8081/login",
 		SSOFlowHMACKey:           key, SSOFlowTTL: 5 * time.Minute,
-	}, &fakeSilapetSSOUsers{user: &models.AppUser{ID: "user-id", Status: models.UserStatusApproved, Role: models.RoleUser}}, nil)
+	}, &fakeSilapetSSOUsers{user: &models.AppUser{ID: "user-id", ProfileComplete: true, Status: models.UserStatusApproved, Role: models.RoleUser}}, nil)
 	service.SetBrowserSSOFlowStore(store)
 	return service, store
 }
@@ -173,7 +173,7 @@ func TestBrowserSSOExchangeIsServerToServerAndReturnsNormalSession(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Session == nil || result.Session.SID != "11111111-1111-4111-8111-111111111111" || result.Session.AccessToken != "access" || result.Session.User.ID != "user-id" {
+	if result.Session == nil || result.Session.SID != "11111111-1111-4111-8111-111111111111" || result.Session.AccessToken != "access" || result.Session.User.ID != "user-id" || !result.Session.User.ProfileComplete {
 		t.Fatalf("unexpected session: %#v", result)
 	}
 }
