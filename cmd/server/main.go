@@ -51,8 +51,9 @@ func main() {
 	seedSvc.Run(context.Background())
 
 	app := fiber.New(fiber.Config{
-		AppName:      "Office-Craft API",
-		BodyLimit:    11 * 1024 * 1024,
+		AppName:        "Office-Craft API",
+		ReadBufferSize: 16 * 1024,
+		BodyLimit:      11 * 1024 * 1024,
 		ErrorHandler: errorHandler,
 	})
 
