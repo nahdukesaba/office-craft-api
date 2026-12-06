@@ -47,8 +47,12 @@ func (s *ProofService) ValidateUpload(ctx context.Context, bookingID, kind strin
 		if booking.Status != models.BookingStatusInUse && booking.Status != models.BookingStatusNeedsRevision {
 			return nil, apperror.Forbidden("PROOF_NOT_ALLOWED", "after-photos are only allowed while the booking is in_use or needs_revision")
 		}
+	case models.ProofKindLoanDocument:
+		if booking.Status == models.BookingStatusRejected || booking.Status == models.BookingStatusCancelled {
+			return nil, apperror.Forbidden("PROOF_NOT_ALLOWED", "a signed loan document cannot be added to a rejected or cancelled booking")
+		}
 	default:
-		return nil, apperror.BadRequest("INVALID_KIND", "kind must be 'before' or 'after'")
+		return nil, apperror.BadRequest("INVALID_KIND", "kind must be 'before', 'after' or 'loan_document'")
 	}
 
 	return booking, nil

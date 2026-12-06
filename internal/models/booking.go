@@ -54,6 +54,9 @@ type Booking struct {
 	UserID     string    `json:"userId" db:"user_id"`
 	StartTime  time.Time `json:"startTime" db:"start_time"`
 	EndTime    time.Time `json:"endTime" db:"end_time"`
+	// NoReturn marks an open-ended BMN loan: EndTime equals StartTime and the
+	// asset stays held until the booking is finished and closed.
+	NoReturn   bool      `json:"noReturn" db:"no_return"`
 	Date       string    `json:"date"`
 	EndDate    string    `json:"endDate"`
 	Status     string    `json:"status" db:"status"`
@@ -78,6 +81,8 @@ type BookingInput struct {
 	StartTime  time.Time `json:"startTime"`
 	EndTime    time.Time `json:"endTime"`
 	Purpose    string    `json:"purpose"`
+	// NoReturn is decided by the server from the asset, never by the client.
+	NoReturn bool `json:"-"`
 }
 
 // RejectInput is the shape accepted on PUT /bookings/:id/reject.

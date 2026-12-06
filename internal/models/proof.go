@@ -5,6 +5,8 @@ import "time"
 const (
 	ProofKindBefore = "before"
 	ProofKindAfter  = "after"
+	// ProofKindLoanDocument is a scan of the signed BMN loan document (image or PDF).
+	ProofKindLoanDocument = "loan_document"
 )
 
 // BookingProof mirrors public.booking_proofs.

@@ -87,8 +87,13 @@ func NewStorageHandler(
 	}
 }
 
-func storageImageType(content []byte) (string, string, error) {
-	switch http.DetectContentType(content) {
+func storageImageType(content []byte, allowPDF bool) (string, string, error) {
+	switch detected := http.DetectContentType(content); detected {
+	case "application/pdf":
+		if allowPDF {
+			return detected, ".pdf", nil
+		}
+		return "", "", apperror.BadRequest("INVALID_IMAGE", "upload a JPEG, PNG, WebP, or GIF image")
 	case "image/jpeg":
 		return "image/jpeg", ".jpg", nil
 	case "image/png":
@@ -107,6 +112,7 @@ func storageImageType(content []byte) (string, string, error) {
 
 func readStorageImage(
 	header *multipart.FileHeader,
+	allowPDF bool,
 ) ([]byte, string, string, error) {
 	if header == nil ||
 		header.Size <= 0 ||
@@ -142,7 +148,7 @@ func readStorageImage(
 		)
 	}
 
-	mime, ext, err := storageImageType(data)
+	mime, ext, err := storageImageType(data, allowPDF)
 	return data, mime, ext, err
 }
 
@@ -165,7 +171,7 @@ func (h *StorageHandler) UploadResourcePhoto(
 		)
 	}
 
-	data, mime, ext, err := readStorageImage(file)
+	data, mime, ext, err := readStorageImage(file, false)
 	if err != nil {
 		return err
 	}
@@ -299,11 +305,20 @@ func (h *StorageHandler) UploadProof(
 	}
 
 	kind := strings.TrimSpace(c.FormValue("kind"))
+	isLoanDocument := kind == models.ProofKindLoanDocument
 	if kind != models.ProofKindBefore &&
-		kind != models.ProofKindAfter {
+		kind != models.ProofKindAfter &&
+		!isLoanDocument {
 		return apperror.BadRequest(
 			"INVALID_KIND",
-			"kind must be 'before' or 'after'",
+			"kind must be 'before', 'after' or 'loan_document'",
+		)
+	}
+	// The signed paper document is handed to an admin, who files the scan.
+	if isLoanDocument && middleware.RoleFromCtx(c) != models.RoleAdmin {
+		return apperror.Forbidden(
+			"FORBIDDEN",
+			"only an admin can upload the signed loan document",
 		)
 	}
 
@@ -323,7 +338,7 @@ func (h *StorageHandler) UploadProof(
 		)
 	}
 
-	data, mime, ext, err := readStorageImage(file)
+	data, mime, ext, err := readStorageImage(file, isLoanDocument)
 	if err != nil {
 		return err
 	}
