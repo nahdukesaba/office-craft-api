@@ -79,8 +79,20 @@ func (s *BookingService) buildConflictDetail(ctx context.Context, b models.Booki
 // Validate applies the business rules for a new booking request. A booking
 // is only blocked by an overlapping approved/in_use/finished booking -
 // other pending requests may coexist (they get resolved at approval time).
-func (s *BookingService) Validate(ctx context.Context, in models.BookingInput) error {
-	if !in.EndTime.After(in.StartTime) {
+// It also marks open-ended BMN loans, so callers must pass a pointer.
+func (s *BookingService) Validate(ctx context.Context, in *models.BookingInput) error {
+	resource, err := s.resources.GetByID(ctx, in.ResourceID)
+	if err != nil {
+		return err
+	}
+	if resource == nil {
+		return apperror.NotFound("RESOURCE_NOT_FOUND", "resource not found")
+	}
+
+	if resource.NoReturnLoan() {
+		// Open-ended loan: end_time mirrors start_time; no_return keeps the asset held.
+		in.EndTime, in.NoReturn = in.StartTime, true
+	} else if !in.EndTime.After(in.StartTime) {
 		return apperror.BadRequest("INVALID_RANGE", "end time must be after start time")
 	}
 	//if !isOnInterval(in.StartTime) || !isOnInterval(in.EndTime) {
@@ -92,16 +104,11 @@ func (s *BookingService) Validate(ctx context.Context, in models.BookingInput) e
 	if in.StartTime.Before(time.Now()) {
 		return apperror.BadRequest("PAST_BOOKING", "booking start time must be in the future")
 	}
-
-	resource, err := s.resources.GetByID(ctx, in.ResourceID)
-	if err != nil {
-		return err
-	}
-	if resource == nil {
-		return apperror.NotFound("RESOURCE_NOT_FOUND", "resource not found")
-	}
 	if !resource.IsAvailable {
 		return apperror.Conflict("RESOURCE_UNAVAILABLE", "resource is not available for booking")
+	}
+	if err := s.checkNoReturnLoans(ctx, in.ResourceID, in.StartTime, in.NoReturn, ""); err != nil {
+		return err
 	}
 
 	conflicts, err := s.bookings.FindOverlapping(ctx, nil, in.ResourceID, in.StartTime, in.EndTime, models.StatusesBlockingNewBooking, "")
@@ -113,6 +120,39 @@ func (s *BookingService) Validate(ctx context.Context, in models.BookingInput) e
 	}
 
 	return nil
+}
+
+// openLoanHorizon stands in for "forever" when an open-ended loan is checked against later bookings.
+var openLoanHorizon = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
+
+// checkNoReturnLoans blocks any booking of an asset held by an open-ended loan,
+// and blocks an open-ended loan while later bookings of that asset are approved.
+// shortcut: checked outside the approval transaction like the other booking rules; lock the resource row if double approvals ever happen.
+func (s *BookingService) checkNoReturnLoans(ctx context.Context, resourceID string, start time.Time, noReturn bool, excludeBookingID string) error {
+	holder, err := s.bookings.FindNoReturnLoan(ctx, resourceID)
+	if err != nil {
+		return err
+	}
+	if holder != nil && holder.ID != excludeBookingID {
+		return onLoanError(s.userName(ctx, holder.UserID))
+	}
+	if !noReturn {
+		return nil
+	}
+	conflicts, err := s.bookings.FindOverlapping(ctx, nil, resourceID, start, openLoanHorizon, models.StatusesBlockingNewBooking, excludeBookingID)
+	if err != nil {
+		return err
+	}
+	if len(conflicts) > 0 {
+		return apperror.WithDetails(409, "BOOKING_CONFLICT", "Asset already has an approved booking after this loan starts", s.buildConflictDetail(ctx, conflicts[0]))
+	}
+	return nil
+}
+
+func onLoanError(holderName string) error {
+	return apperror.WithDetails(409, "RESOURCE_ON_LOAN",
+		"Aset ini sedang dipinjam tanpa batas waktu oleh "+holderName+".",
+		models.BookingRuleDetail{UserFullName: holderName})
 }
 
 // checkBookingRules applies the admin-toggled borrowing rules. It runs on
@@ -190,7 +230,7 @@ func (s *BookingService) resourceNames(ctx context.Context, bookings []models.Bo
 }
 
 func (s *BookingService) Create(ctx context.Context, userID string, in models.BookingInput) (*models.Booking, error) {
-	if err := s.Validate(ctx, in); err != nil {
+	if err := s.Validate(ctx, &in); err != nil {
 		return nil, err
 	}
 	if err := s.checkBookingRules(ctx, userID, userID, in.ResourceID); err != nil {
@@ -221,6 +261,9 @@ func (s *BookingService) Approve(ctx context.Context, actorID, id string) (*mode
 	}
 	if booking.Status == models.BookingStatusPending {
 		if err := s.checkBookingRules(ctx, actorID, booking.UserID, booking.ResourceID); err != nil {
+			return nil, nil, err
+		}
+		if err := s.checkNoReturnLoans(ctx, booking.ResourceID, booking.StartTime, booking.NoReturn, booking.ID); err != nil {
 			return nil, nil, err
 		}
 	}

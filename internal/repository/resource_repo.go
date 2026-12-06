@@ -28,7 +28,8 @@ type ResourceFilter struct {
 
 const resourceColumns = `
 	id, type, name, description, location, photo_url, is_available, color,
-	capacity, amenities, license_plate, fuel_type, created_at, updated_at
+	capacity, amenities, license_plate, fuel_type, requires_loan_document, loan_return_required,
+	created_at, updated_at
 `
 
 func scanResource(row pgx.Row) (*models.Resource, error) {
@@ -36,7 +37,8 @@ func scanResource(row pgx.Row) (*models.Resource, error) {
 	var amenitiesRaw []byte
 	if err := row.Scan(
 		&r.ID, &r.Type, &r.Name, &r.Description, &r.Location, &r.PhotoURL, &r.IsAvailable, &r.Color,
-		&r.Capacity, &amenitiesRaw, &r.LicensePlate, &r.FuelType, &r.CreatedAt, &r.UpdatedAt,
+		&r.Capacity, &amenitiesRaw, &r.LicensePlate, &r.FuelType, &r.RequiresLoanDocument, &r.LoanReturnRequired,
+		&r.CreatedAt, &r.UpdatedAt,
 	); err != nil {
 		return nil, err
 	}
@@ -155,14 +157,16 @@ func (r *ResourceRepository) Create(ctx context.Context, in models.ResourceInput
 
 	query := fmt.Sprintf(`
 		INSERT INTO public.resources
-			(type, name, description, location, photo_url, is_available, color, capacity, amenities, license_plate, fuel_type)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+			(type, name, description, location, photo_url, is_available, color, capacity, amenities, license_plate, fuel_type,
+			 requires_loan_document, loan_return_required)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
 		RETURNING %s
 	`, resourceColumns)
 
+	requiresDocument, returnRequired := in.LoanSettings()
 	row := r.pool.QueryRow(ctx, query,
 		in.Type, in.Name, in.Description, in.Location, in.PhotoURL, isAvailable, color,
-		in.Capacity, amenities, in.LicensePlate, in.FuelType,
+		in.Capacity, amenities, in.LicensePlate, in.FuelType, requiresDocument, returnRequired,
 	)
 	return scanResource(row)
 }
@@ -185,14 +189,15 @@ func (r *ResourceRepository) Update(ctx context.Context, id string, in models.Re
 		UPDATE public.resources SET
 			type = $1, name = $2, description = $3, location = $4, photo_url = $5,
 			is_available = $6, color = $7, capacity = $8, amenities = $9, license_plate = $10,
-			fuel_type = $11
-		WHERE id = $12 AND deleted_at IS NULL
+			fuel_type = $11, requires_loan_document = $12, loan_return_required = $13
+		WHERE id = $14 AND deleted_at IS NULL
 		RETURNING %s
 	`, resourceColumns)
 
+	requiresDocument, returnRequired := in.LoanSettings()
 	row := r.pool.QueryRow(ctx, query,
 		in.Type, in.Name, in.Description, in.Location, in.PhotoURL, isAvailable, color,
-		in.Capacity, amenities, in.LicensePlate, in.FuelType, id,
+		in.Capacity, amenities, in.LicensePlate, in.FuelType, requiresDocument, returnRequired, id,
 	)
 	res, err := scanResource(row)
 	if err != nil {

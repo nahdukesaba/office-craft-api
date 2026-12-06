@@ -35,6 +35,10 @@ type Resource struct {
 	LicensePlate *string `json:"licensePlate,omitempty" db:"license_plate"`
 	FuelType     *string `json:"fuelType,omitempty" db:"fuel_type"`
 
+	// Equipment-specific: BMN loans need a signed loan document and may have no return date.
+	RequiresLoanDocument bool `json:"requiresLoanDocument" db:"requires_loan_document"`
+	LoanReturnRequired   bool `json:"loanReturnRequired" db:"loan_return_required"`
+
 	CreatedAt time.Time `json:"createdAt" db:"created_at"`
 	UpdatedAt time.Time `json:"updatedAt" db:"updated_at"`
 }
@@ -52,4 +56,19 @@ type ResourceInput struct {
 	Amenities    []string `json:"amenities"`
 	LicensePlate *string  `json:"licensePlate"`
 	FuelType     *string  `json:"fuelType"`
+
+	RequiresLoanDocument *bool `json:"requiresLoanDocument"`
+	LoanReturnRequired   *bool `json:"loanReturnRequired"`
+}
+
+// LoanSettings applies the BMN settings only to equipment; a missing return flag means a return is required.
+func (in ResourceInput) LoanSettings() (requiresDocument, returnRequired bool) {
+	requiresDocument = in.Type == ResourceTypeEquipment && in.RequiresLoanDocument != nil && *in.RequiresLoanDocument
+	returnRequired = !requiresDocument || in.LoanReturnRequired == nil || *in.LoanReturnRequired
+	return requiresDocument, returnRequired
+}
+
+// NoReturnLoan reports whether bookings of this asset are open-ended loans.
+func (r Resource) NoReturnLoan() bool {
+	return r.RequiresLoanDocument && !r.LoanReturnRequired
 }

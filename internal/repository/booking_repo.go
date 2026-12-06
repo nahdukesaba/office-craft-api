@@ -44,7 +44,8 @@ type BookingFilter struct {
 }
 
 const bookingColumns = `
-	b.id, b.resource_id, b.user_id, b.start_time, b.end_time, b.status, b.purpose, b.admin_notes, b.created_at, b.updated_at
+	b.id, b.resource_id, b.user_id, b.start_time, b.end_time, b.status, b.purpose, b.admin_notes, b.created_at, b.updated_at,
+	b.no_return
 `
 
 const bookingUserSearchFilter = ` AND b.user_id IN (
@@ -64,7 +65,7 @@ func populateDerived(b *models.Booking) {
 
 func scanBooking(row pgx.Row) (*models.Booking, error) {
 	var b models.Booking
-	if err := row.Scan(&b.ID, &b.ResourceID, &b.UserID, &b.StartTime, &b.EndTime, &b.Status, &b.Purpose, &b.AdminNotes, &b.CreatedAt, &b.UpdatedAt); err != nil {
+	if err := row.Scan(&b.ID, &b.ResourceID, &b.UserID, &b.StartTime, &b.EndTime, &b.Status, &b.Purpose, &b.AdminNotes, &b.CreatedAt, &b.UpdatedAt, &b.NoReturn); err != nil {
 		return nil, err
 	}
 	populateDerived(&b)
@@ -123,11 +124,11 @@ func (r *BookingRepository) FindOverlapping(ctx context.Context, tx pgx.Tx, reso
 
 func (r *BookingRepository) Create(ctx context.Context, userID string, in models.BookingInput) (*models.Booking, error) {
 	query := fmt.Sprintf(`
-		INSERT INTO public.bookings AS b (resource_id, user_id, start_time, end_time, status, purpose)
-		VALUES ($1, $2, $3, $4, 'pending', $5)
+		INSERT INTO public.bookings AS b (resource_id, user_id, start_time, end_time, status, purpose, no_return)
+		VALUES ($1, $2, $3, $4, 'pending', $5, $6)
 		RETURNING %s
 	`, bookingColumns)
-	row := r.pool.QueryRow(ctx, query, in.ResourceID, userID, in.StartTime, in.EndTime, in.Purpose)
+	row := r.pool.QueryRow(ctx, query, in.ResourceID, userID, in.StartTime, in.EndTime, in.Purpose, in.NoReturn)
 	return scanBooking(row)
 }
 
@@ -240,7 +241,7 @@ func (r *BookingRepository) ApproveWithAutoReject(ctx context.Context, id string
 func (r *BookingRepository) ListUnfinishedByUser(ctx context.Context, userID string) ([]models.Booking, error) {
 	query := fmt.Sprintf(`
 		SELECT %s FROM public.bookings b
-		WHERE b.user_id = $1 AND b.status = ANY($2) AND b.deleted_at IS NULL
+		WHERE b.user_id = $1 AND b.status = ANY($2) AND NOT b.no_return AND b.deleted_at IS NULL
 		ORDER BY b.start_time ASC
 	`, bookingColumns)
 	return r.queryBookings(ctx, query, userID, models.StatusesUnfinishedByUser)
@@ -267,10 +268,25 @@ func (r *BookingRepository) FindOpenUsage(ctx context.Context, resourceID string
 func (r *BookingRepository) ListOverdue(ctx context.Context) ([]models.Booking, error) {
 	query := fmt.Sprintf(`
 		SELECT %s FROM public.bookings b
-		WHERE b.status = ANY($1) AND b.end_time < now() AND b.deleted_at IS NULL
+		WHERE b.status = ANY($1) AND b.end_time < now() AND NOT b.no_return AND b.deleted_at IS NULL
 		ORDER BY b.user_id, b.start_time ASC
 	`, bookingColumns)
 	return r.queryBookings(ctx, query, models.StatusesOverdueReminder)
+}
+
+// FindNoReturnLoan returns the open-ended loan currently holding resourceID, or nil.
+func (r *BookingRepository) FindNoReturnLoan(ctx context.Context, resourceID string) (*models.Booking, error) {
+	query := fmt.Sprintf(`
+		SELECT %s FROM public.bookings b
+		WHERE b.resource_id = $1 AND b.no_return AND b.status = ANY($2) AND b.deleted_at IS NULL
+		ORDER BY b.start_time ASC
+		LIMIT 1
+	`, bookingColumns)
+	out, err := r.queryBookings(ctx, query, resourceID, models.StatusesBlockingNewBooking)
+	if err != nil || len(out) == 0 {
+		return nil, err
+	}
+	return &out[0], nil
 }
 
 func (r *BookingRepository) queryBookings(ctx context.Context, query string, args ...interface{}) ([]models.Booking, error) {

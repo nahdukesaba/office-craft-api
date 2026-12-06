@@ -445,6 +445,9 @@ func formatBookingRange(b models.Booking) string {
 	loc := utils.JakartaLocation()
 	start := b.StartTime.In(loc)
 	end := b.EndTime.In(loc)
+	if b.NoReturn {
+		return fmt.Sprintf("%s, %s WIB, tanpa pengembalian", start.Format("Jan 2, 2006"), start.Format("15:04"))
+	}
 	if start.Format("2006-01-02") == end.Format("2006-01-02") {
 		return fmt.Sprintf("%s, %s - %s WIB", start.Format("Jan 2, 2006"), start.Format("15:04"), end.Format("15:04"))
 	}
