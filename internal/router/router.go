@@ -103,6 +103,7 @@ func Setup(app *fiber.App, cfg *config.Config, pool *pgxpool.Pool, appSessions *
 	bookings.Put("/:id/revoke", requireAdmin, bookingHandler.Revoke)
 	bookings.Put("/:id/start", bookingHandler.Start) // owner or admin, gated by date window in the service
 	bookings.Put("/:id/finish", bookingHandler.Finish)
+	bookings.Put("/:id/return", bookingHandler.Return) // owner or admin; loans without return only
 	bookings.Put("/:id/cancel", bookingHandler.Cancel)
 	bookings.Put("/:id/close", requireAdmin, bookingHandler.Close)
 	bookings.Put("/:id/request-revision", requireAdmin, bookingHandler.RequestRevision)

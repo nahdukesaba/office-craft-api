@@ -38,6 +38,9 @@ type Resource struct {
 	// Equipment-specific: BMN loans need a signed loan document and may have no return date.
 	RequiresLoanDocument bool `json:"requiresLoanDocument" db:"requires_loan_document"`
 	LoanReturnRequired   bool `json:"loanReturnRequired" db:"loan_return_required"`
+	// Units in the warehouse by condition; used by loans without return.
+	StockGood    int `json:"stockGood" db:"stock_good"`
+	StockDamaged int `json:"stockDamaged" db:"stock_damaged"`
 
 	CreatedAt time.Time `json:"createdAt" db:"created_at"`
 	UpdatedAt time.Time `json:"updatedAt" db:"updated_at"`
@@ -59,6 +62,8 @@ type ResourceInput struct {
 
 	RequiresLoanDocument *bool `json:"requiresLoanDocument"`
 	LoanReturnRequired   *bool `json:"loanReturnRequired"`
+	StockGood            *int  `json:"stockGood"`
+	StockDamaged         *int  `json:"stockDamaged"`
 }
 
 // LoanSettings applies the BMN settings only to equipment; a missing return flag means a return is required.

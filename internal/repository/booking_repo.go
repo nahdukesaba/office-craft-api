@@ -45,7 +45,7 @@ type BookingFilter struct {
 
 const bookingColumns = `
 	b.id, b.resource_id, b.user_id, b.start_time, b.end_time, b.status, b.purpose, b.admin_notes, b.created_at, b.updated_at,
-	b.no_return
+	b.no_return, b.quantity, b.qty_damaged_lent, b.returned_good, b.returned_damaged
 `
 
 const bookingUserSearchFilter = ` AND b.user_id IN (
@@ -65,7 +65,8 @@ func populateDerived(b *models.Booking) {
 
 func scanBooking(row pgx.Row) (*models.Booking, error) {
 	var b models.Booking
-	if err := row.Scan(&b.ID, &b.ResourceID, &b.UserID, &b.StartTime, &b.EndTime, &b.Status, &b.Purpose, &b.AdminNotes, &b.CreatedAt, &b.UpdatedAt, &b.NoReturn); err != nil {
+	if err := row.Scan(&b.ID, &b.ResourceID, &b.UserID, &b.StartTime, &b.EndTime, &b.Status, &b.Purpose, &b.AdminNotes, &b.CreatedAt, &b.UpdatedAt, &b.NoReturn,
+		&b.Quantity, &b.QtyDamagedLent, &b.ReturnedGood, &b.ReturnedDamaged); err != nil {
 		return nil, err
 	}
 	populateDerived(&b)
@@ -124,11 +125,11 @@ func (r *BookingRepository) FindOverlapping(ctx context.Context, tx pgx.Tx, reso
 
 func (r *BookingRepository) Create(ctx context.Context, userID string, in models.BookingInput) (*models.Booking, error) {
 	query := fmt.Sprintf(`
-		INSERT INTO public.bookings AS b (resource_id, user_id, start_time, end_time, status, purpose, no_return)
-		VALUES ($1, $2, $3, $4, 'pending', $5, $6)
+		INSERT INTO public.bookings AS b (resource_id, user_id, start_time, end_time, status, purpose, no_return, quantity)
+		VALUES ($1, $2, $3, $4, 'pending', $5, $6, $7)
 		RETURNING %s
 	`, bookingColumns)
-	row := r.pool.QueryRow(ctx, query, in.ResourceID, userID, in.StartTime, in.EndTime, in.Purpose, in.NoReturn)
+	row := r.pool.QueryRow(ctx, query, in.ResourceID, userID, in.StartTime, in.EndTime, in.Purpose, in.NoReturn, max(in.Quantity, 1))
 	return scanBooking(row)
 }
 
@@ -253,6 +254,7 @@ func (r *BookingRepository) FindOpenUsage(ctx context.Context, resourceID string
 		SELECT %s FROM public.bookings b
 		WHERE b.resource_id = $1
 		  AND b.deleted_at IS NULL
+		  AND NOT b.no_return -- stock loans share an asset; stock limits them instead
 		  AND (b.status = ANY($2) OR (b.status = 'approved' AND b.end_time < now()))
 		ORDER BY b.start_time ASC
 		LIMIT 1
@@ -274,19 +276,136 @@ func (r *BookingRepository) ListOverdue(ctx context.Context) ([]models.Booking, 
 	return r.queryBookings(ctx, query, models.StatusesOverdueReminder)
 }
 
-// FindNoReturnLoan returns the open-ended loan currently holding resourceID, or nil.
-func (r *BookingRepository) FindNoReturnLoan(ctx context.Context, resourceID string) (*models.Booking, error) {
-	query := fmt.Sprintf(`
-		SELECT %s FROM public.bookings b
-		WHERE b.resource_id = $1 AND b.no_return AND b.status = ANY($2) AND b.deleted_at IS NULL
-		ORDER BY b.start_time ASC
-		LIMIT 1
-	`, bookingColumns)
-	out, err := r.queryBookings(ctx, query, resourceID, models.StatusesBlockingNewBooking)
-	if err != nil || len(out) == 0 {
+var (
+	// ErrNotEnoughStock means the warehouse cannot cover a loan's quantity.
+	ErrNotEnoughStock = errors.New("not enough units in stock")
+	// ErrBookingChanged means the booking moved on since the caller read it.
+	ErrBookingChanged = errors.New("booking changed")
+)
+
+func lockBooking(ctx context.Context, tx pgx.Tx, id string) (*models.Booking, error) {
+	query := fmt.Sprintf(`SELECT %s FROM public.bookings b WHERE b.id = $1 AND b.deleted_at IS NULL FOR UPDATE`, bookingColumns)
+	return scanBooking(tx.QueryRow(ctx, query, id))
+}
+
+func moveStock(ctx context.Context, tx pgx.Tx, resourceID string, good, damaged int) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE public.resources
+		SET stock_good = stock_good + $1, stock_damaged = stock_damaged + $2
+		WHERE id = $3
+	`, good, damaged, resourceID)
+	return err
+}
+
+// ApproveStockLoan approves a pending loan without return and takes its units
+// from stock, good ones first. The resource row is locked so two approvals
+// cannot hand out the same units.
+func (r *BookingRepository) ApproveStockLoan(ctx context.Context, id string) (*models.Booking, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
 		return nil, err
 	}
-	return &out[0], nil
+	defer tx.Rollback(ctx) //nolint:errcheck
+
+	b, err := lockBooking(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if b.Status != models.BookingStatusPending {
+		return nil, ErrBookingNotPending
+	}
+
+	var good, damaged int
+	if err := tx.QueryRow(ctx, `SELECT stock_good, stock_damaged FROM public.resources WHERE id = $1 FOR UPDATE`, b.ResourceID).Scan(&good, &damaged); err != nil {
+		return nil, err
+	}
+	takeGood, takeDamaged, ok := models.AllocateLoanUnits(b.Quantity, good, damaged)
+	if !ok {
+		return nil, ErrNotEnoughStock
+	}
+	if err := moveStock(ctx, tx, b.ResourceID, -takeGood, -takeDamaged); err != nil {
+		return nil, err
+	}
+
+	query := fmt.Sprintf(`UPDATE public.bookings AS b SET status = 'approved', qty_damaged_lent = $1 WHERE b.id = $2 RETURNING %s`, bookingColumns)
+	approved, err := scanBooking(tx.QueryRow(ctx, query, takeDamaged, id))
+	if err != nil {
+		return nil, err
+	}
+	return approved, tx.Commit(ctx)
+}
+
+// ReturnStockUnits puts returned units back in stock under the condition the
+// borrower reported. finish must be true exactly when these are the last units.
+func (r *BookingRepository) ReturnStockUnits(ctx context.Context, id string, good, damaged int, finish bool) (*models.Booking, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
+	b, err := lockBooking(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	n := good + damaged
+	if b.Status != models.BookingStatusInUse || good < 0 || damaged < 0 || n < 1 ||
+		n > b.OutstandingUnits() || (n == b.OutstandingUnits()) != finish {
+		return nil, ErrBookingChanged
+	}
+	if err := moveStock(ctx, tx, b.ResourceID, good, damaged); err != nil {
+		return nil, err
+	}
+
+	query := fmt.Sprintf(`
+		UPDATE public.bookings AS b
+		SET returned_good = returned_good + $1, returned_damaged = returned_damaged + $2,
+		    status = CASE WHEN $3 THEN 'finished' ELSE status END
+		WHERE b.id = $4
+		RETURNING %s
+	`, bookingColumns)
+	updated, err := scanBooking(tx.QueryRow(ctx, query, good, damaged, finish, id))
+	if err != nil {
+		return nil, err
+	}
+	return updated, tx.Commit(ctx)
+}
+
+// CancelStockLoan cancels a loan without return and puts the units still out
+// back in stock. fromStatus guards against a concurrent status change.
+func (r *BookingRepository) CancelStockLoan(ctx context.Context, id, fromStatus, adminNotes string) (*models.Booking, error) {
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck
+
+	b, err := lockBooking(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if b.Status != fromStatus {
+		return nil, ErrBookingChanged
+	}
+	// Units leave stock on approval, so only approved or in-use loans hold any.
+	if b.Status == models.BookingStatusApproved || b.Status == models.BookingStatusInUse {
+		good, damaged := b.ReleaseLoanUnits()
+		if err := moveStock(ctx, tx, b.ResourceID, good, damaged); err != nil {
+			return nil, err
+		}
+	}
+
+	query := fmt.Sprintf(`
+		UPDATE public.bookings AS b
+		SET status = 'cancelled', admin_notes = CASE WHEN $1 = '' THEN admin_notes ELSE $1 END
+		WHERE b.id = $2
+		RETURNING %s
+	`, bookingColumns)
+	updated, err := scanBooking(tx.QueryRow(ctx, query, adminNotes, id))
+	if err != nil {
+		return nil, err
+	}
+	return updated, tx.Commit(ctx)
 }
 
 func (r *BookingRepository) queryBookings(ctx context.Context, query string, args ...interface{}) ([]models.Booking, error) {

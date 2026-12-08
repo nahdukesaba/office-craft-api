@@ -63,6 +63,9 @@ func validateResourceInput(in *models.ResourceInput) error {
 	if in.Name == "" {
 		return apperror.BadRequest("VALIDATION_ERROR", "name is required")
 	}
+	if (in.StockGood != nil && *in.StockGood < 0) || (in.StockDamaged != nil && *in.StockDamaged < 0) {
+		return apperror.BadRequest("VALIDATION_ERROR", "stock counts cannot be negative")
+	}
 	if in.Color != "" && !hexColorPattern.MatchString(in.Color) {
 		return apperror.BadRequest("VALIDATION_ERROR", "color must be a hex string like #0EA5E9 or #0E9 (or omitted to use the default)")
 	}

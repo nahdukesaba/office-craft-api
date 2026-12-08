@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -90,10 +91,12 @@ func (s *BookingService) Validate(ctx context.Context, in *models.BookingInput) 
 	}
 
 	if resource.NoReturnLoan() {
-		// Open-ended loan: end_time mirrors start_time; no_return keeps the asset held.
-		in.EndTime, in.NoReturn = in.StartTime, true
+		// Stock loan without return: end_time mirrors start_time, units come from stock.
+		in.EndTime, in.NoReturn, in.Quantity = in.StartTime, true, max(in.Quantity, 1)
 	} else if !in.EndTime.After(in.StartTime) {
 		return apperror.BadRequest("INVALID_RANGE", "end time must be after start time")
+	} else {
+		in.Quantity = 1
 	}
 	//if !isOnInterval(in.StartTime) || !isOnInterval(in.EndTime) {
 	//	return apperror.BadRequest("INVALID_INTERVAL", "booking times must fall on 30-minute intervals")
@@ -107,8 +110,13 @@ func (s *BookingService) Validate(ctx context.Context, in *models.BookingInput) 
 	if !resource.IsAvailable {
 		return apperror.Conflict("RESOURCE_UNAVAILABLE", "resource is not available for booking")
 	}
-	if err := s.checkNoReturnLoans(ctx, in.ResourceID, in.StartTime, in.NoReturn, ""); err != nil {
-		return err
+	if in.NoReturn {
+		// Approval re-checks under a row lock; this only warns early.
+		if available := resource.StockGood + resource.StockDamaged; in.Quantity > available {
+			return apperror.WithDetails(409, "NOT_ENOUGH_STOCK",
+				"Stok tidak cukup: tersedia "+strconv.Itoa(available)+" unit.",
+				models.StockDetail{Available: available, Good: resource.StockGood})
+		}
 	}
 
 	conflicts, err := s.bookings.FindOverlapping(ctx, nil, in.ResourceID, in.StartTime, in.EndTime, models.StatusesBlockingNewBooking, "")
@@ -120,39 +128,6 @@ func (s *BookingService) Validate(ctx context.Context, in *models.BookingInput) 
 	}
 
 	return nil
-}
-
-// openLoanHorizon stands in for "forever" when an open-ended loan is checked against later bookings.
-var openLoanHorizon = time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC)
-
-// checkNoReturnLoans blocks any booking of an asset held by an open-ended loan,
-// and blocks an open-ended loan while later bookings of that asset are approved.
-// shortcut: checked outside the approval transaction like the other booking rules; lock the resource row if double approvals ever happen.
-func (s *BookingService) checkNoReturnLoans(ctx context.Context, resourceID string, start time.Time, noReturn bool, excludeBookingID string) error {
-	holder, err := s.bookings.FindNoReturnLoan(ctx, resourceID)
-	if err != nil {
-		return err
-	}
-	if holder != nil && holder.ID != excludeBookingID {
-		return onLoanError(s.userName(ctx, holder.UserID))
-	}
-	if !noReturn {
-		return nil
-	}
-	conflicts, err := s.bookings.FindOverlapping(ctx, nil, resourceID, start, openLoanHorizon, models.StatusesBlockingNewBooking, excludeBookingID)
-	if err != nil {
-		return err
-	}
-	if len(conflicts) > 0 {
-		return apperror.WithDetails(409, "BOOKING_CONFLICT", "Asset already has an approved booking after this loan starts", s.buildConflictDetail(ctx, conflicts[0]))
-	}
-	return nil
-}
-
-func onLoanError(holderName string) error {
-	return apperror.WithDetails(409, "RESOURCE_ON_LOAN",
-		"Aset ini sedang dipinjam tanpa batas waktu oleh "+holderName+".",
-		models.BookingRuleDetail{UserFullName: holderName})
 }
 
 // checkBookingRules applies the admin-toggled borrowing rules. It runs on
@@ -263,16 +238,22 @@ func (s *BookingService) Approve(ctx context.Context, actorID, id string) (*mode
 		if err := s.checkBookingRules(ctx, actorID, booking.UserID, booking.ResourceID); err != nil {
 			return nil, nil, err
 		}
-		if err := s.checkNoReturnLoans(ctx, booking.ResourceID, booking.StartTime, booking.NoReturn, booking.ID); err != nil {
-			return nil, nil, err
-		}
 	}
 
-	approved, autoRejectedIDs, err := s.bookings.ApproveWithAutoReject(ctx, id)
+	var approved *models.Booking
+	var autoRejectedIDs []string
+	if booking.NoReturn {
+		// Stock loans share the asset, so they take units instead of a time slot.
+		approved, err = s.bookings.ApproveStockLoan(ctx, id)
+	} else {
+		approved, autoRejectedIDs, err = s.bookings.ApproveWithAutoReject(ctx, id)
+	}
 	if err != nil {
 		switch err {
 		case repository.ErrBookingNotPending:
 			return nil, nil, apperror.Conflict("NOT_PENDING", "booking is not pending")
+		case repository.ErrNotEnoughStock:
+			return nil, nil, apperror.Conflict("NOT_ENOUGH_STOCK", "not enough units in stock to approve this loan")
 		case repository.ErrApprovalConflict:
 			conflicts, cErr := s.bookings.FindOverlapping(ctx, nil, booking.ResourceID, booking.StartTime, booking.EndTime, models.StatusesBlockingNewBooking, booking.ID)
 			if cErr == nil && len(conflicts) > 0 {
@@ -405,6 +386,9 @@ func (s *BookingService) Finish(ctx context.Context, actorID, id string) (*model
 	if booking.Status != models.BookingStatusInUse && booking.Status != models.BookingStatusNeedsRevision {
 		return nil, apperror.Conflict("INVALID_STATUS", "booking must be in_use or needs_revision before it can be finished")
 	}
+	if booking.NoReturn && booking.Status == models.BookingStatusInUse {
+		return nil, apperror.Conflict("RETURN_REQUIRED", "record the returned units and their condition first")
+	}
 
 	hasAfter, err := s.hasProof(ctx, id, models.ProofKindAfter)
 	if err != nil {
@@ -420,6 +404,55 @@ func (s *BookingService) Finish(ctx context.Context, actorID, id string) (*model
 	}
 	s.recordEvent(ctx, id, models.EventFinished, strPtr(booking.Status), models.BookingStatusFinished, actorID, "")
 	s.fireAdminNotify(*updated, "finished", "")
+	return updated, nil
+}
+
+// Return records units of a loan without return coming back, with the
+// condition the borrower reports. Returns can be partial; the last one needs
+// an after photo and finishes the booking.
+func (s *BookingService) Return(ctx context.Context, actorID, id string, good, damaged int) (*models.Booking, error) {
+	booking, err := s.bookings.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if booking == nil {
+		return nil, apperror.NotFound("BOOKING_NOT_FOUND", "booking not found")
+	}
+	if !booking.NoReturn {
+		return nil, apperror.BadRequest("NOT_A_STOCK_LOAN", "only loans without return record returned units")
+	}
+	if booking.Status != models.BookingStatusInUse {
+		return nil, apperror.Conflict("INVALID_STATUS", "units can only be returned while the loan is in use")
+	}
+	outstanding := booking.OutstandingUnits()
+	n := good + damaged
+	if good < 0 || damaged < 0 || n < 1 || n > outstanding {
+		return nil, apperror.BadRequest("INVALID_RETURN", "return between 1 and "+strconv.Itoa(outstanding)+" units")
+	}
+
+	finish := n == outstanding
+	if finish {
+		hasAfter, err := s.hasProof(ctx, id, models.ProofKindAfter)
+		if err != nil {
+			return nil, err
+		}
+		if !hasAfter {
+			return nil, apperror.BadRequest("PHOTO_REQUIRED", "an 'after' proof photo is required before the last return")
+		}
+	}
+
+	updated, err := s.bookings.ReturnStockUnits(ctx, id, good, damaged, finish)
+	if err == repository.ErrBookingChanged {
+		return nil, apperror.Conflict("BOOKING_CHANGED", "booking changed; reload and try again")
+	}
+	if err != nil {
+		return nil, err
+	}
+	notes := strconv.Itoa(n) + " unit dikembalikan: " + strconv.Itoa(good) + " baik, " + strconv.Itoa(damaged) + " rusak"
+	s.recordEvent(ctx, id, models.EventReturned, strPtr(models.BookingStatusInUse), updated.Status, actorID, notes)
+	if finish {
+		s.fireAdminNotify(*updated, "finished", notes)
+	}
 	return updated, nil
 }
 
@@ -489,7 +522,16 @@ func (s *BookingService) transition(ctx context.Context, actorID, id string, all
 		return nil, apperror.Conflict("INVALID_STATUS", "booking status "+booking.Status+" cannot transition to "+newStatus)
 	}
 
-	updated, err := s.bookings.SetStatusWithNotes(ctx, id, newStatus, adminNotes)
+	var updated *models.Booking
+	if booking.NoReturn && newStatus == models.BookingStatusCancelled {
+		// Units handed out on approval go back to stock.
+		updated, err = s.bookings.CancelStockLoan(ctx, id, booking.Status, adminNotes)
+		if err == repository.ErrBookingChanged {
+			return nil, apperror.Conflict("BOOKING_CHANGED", "booking changed; reload and try again")
+		}
+	} else {
+		updated, err = s.bookings.SetStatusWithNotes(ctx, id, newStatus, adminNotes)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -299,6 +299,29 @@ func (h *BookingHandler) Finish(c *fiber.Ctx) error {
 	return c.JSON(h.enrich(c.Context(), *updated))
 }
 
+// Return records returned units of a loan without return (owner or admin).
+func (h *BookingHandler) Return(c *fiber.Ctx) error {
+	b, err := h.bookings.GetByID(c.Context(), c.Params("id"))
+	if err != nil {
+		return apperror.Internal("failed to load booking")
+	}
+	if b == nil {
+		return apperror.NotFound("BOOKING_NOT_FOUND", "booking not found")
+	}
+	if !h.canAccess(c, b) {
+		return apperror.Forbidden("FORBIDDEN", "you do not have access to this booking")
+	}
+	var in models.ReturnInput
+	if err := c.BodyParser(&in); err != nil {
+		return apperror.BadRequest("INVALID_BODY", "invalid request body")
+	}
+	updated, err := h.svc.Return(c.Context(), middleware.UserIDFromCtx(c), b.ID, in.Good, in.Damaged)
+	if err != nil {
+		return err
+	}
+	return c.JSON(h.enrich(c.Context(), *updated))
+}
+
 // Close transitions a finished booking to closed (admin only).
 func (h *BookingHandler) Close(c *fiber.Ctx) error {
 	b, err := h.bookings.GetByID(c.Context(), c.Params("id"))
