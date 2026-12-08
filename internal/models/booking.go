@@ -54,16 +54,21 @@ type Booking struct {
 	UserID     string    `json:"userId" db:"user_id"`
 	StartTime  time.Time `json:"startTime" db:"start_time"`
 	EndTime    time.Time `json:"endTime" db:"end_time"`
-	// NoReturn marks an open-ended BMN loan: EndTime equals StartTime and the
-	// asset stays held until the booking is finished and closed.
-	NoReturn   bool      `json:"noReturn" db:"no_return"`
-	Date       string    `json:"date"`
-	EndDate    string    `json:"endDate"`
-	Status     string    `json:"status" db:"status"`
-	Purpose    string    `json:"purpose" db:"purpose"`
-	AdminNotes string    `json:"adminNotes" db:"admin_notes"`
-	CreatedAt  time.Time `json:"createdAt" db:"created_at"`
-	UpdatedAt  time.Time `json:"updatedAt" db:"updated_at"`
+	// NoReturn marks a BMN loan without return: EndTime equals StartTime and
+	// its units come from the asset's stock instead of a time slot.
+	NoReturn bool `json:"noReturn" db:"no_return"`
+	// Stock loans (NoReturn): units requested, damaged units handed out, and units back so far.
+	Quantity        int       `json:"quantity" db:"quantity"`
+	QtyDamagedLent  int       `json:"qtyDamagedLent" db:"qty_damaged_lent"`
+	ReturnedGood    int       `json:"returnedGood" db:"returned_good"`
+	ReturnedDamaged int       `json:"returnedDamaged" db:"returned_damaged"`
+	Date            string    `json:"date"`
+	EndDate         string    `json:"endDate"`
+	Status          string    `json:"status" db:"status"`
+	Purpose         string    `json:"purpose" db:"purpose"`
+	AdminNotes      string    `json:"adminNotes" db:"admin_notes"`
+	CreatedAt       time.Time `json:"createdAt" db:"created_at"`
+	UpdatedAt       time.Time `json:"updatedAt" db:"updated_at"`
 }
 
 // BookingWithDetails is returned by GET /bookings/:id (and can be reused
@@ -83,6 +88,8 @@ type BookingInput struct {
 	Purpose    string    `json:"purpose"`
 	// NoReturn is decided by the server from the asset, never by the client.
 	NoReturn bool `json:"-"`
+	// Quantity only applies to loans without return; other bookings are always 1.
+	Quantity int `json:"quantity"`
 }
 
 // RejectInput is the shape accepted on PUT /bookings/:id/reject.

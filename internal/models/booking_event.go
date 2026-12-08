@@ -14,6 +14,7 @@ const (
 	EventRevoked           = "revoked"
 	EventClosed            = "closed"
 	EventRevisionRequested = "revision_requested"
+	EventReturned          = "returned"
 )
 
 // BookingEvent mirrors public.booking_events - one row per status change.
