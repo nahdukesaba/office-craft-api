@@ -195,6 +195,10 @@ func (s *ReportService) BuildInsights(ctx context.Context, from, to time.Time) (
 		return nil, err
 	}
 
+	return buildBookingInsights(rows, from, to), nil
+}
+
+func buildBookingInsights(rows []enrichedRow, from, to time.Time) *BookingInsights {
 	loc := utils.JakartaLocation()
 
 	insights := &BookingInsights{
@@ -203,6 +207,8 @@ func (s *ReportService) BuildInsights(ctx context.Context, from, to time.Time) (
 		TotalBookings:  len(rows),
 		ByStatus:       map[string]int{},
 		ByResourceType: map[string]int{},
+		ByResource:     []ResourceCount{},
+		ByDay:          []DayCount{},
 	}
 
 	resourceCounts := map[string]*ResourceCount{}
@@ -249,7 +255,7 @@ func (s *ReportService) BuildInsights(ctx context.Context, from, to time.Time) (
 	}
 	sort.Slice(insights.ByResource, func(i, j int) bool { return insights.ByResource[i].Count > insights.ByResource[j].Count })
 
-	var allUsers []UserCount
+	allUsers := make([]UserCount, 0, len(userCounts))
 	for _, uc := range userCounts {
 		allUsers = append(allUsers, *uc)
 	}
@@ -266,7 +272,7 @@ func (s *ReportService) BuildInsights(ctx context.Context, from, to time.Time) (
 		insights.ByDay = append(insights.ByDay, DayCount{Date: key, Count: dayCounts[key]})
 	}
 
-	return insights, nil
+	return insights
 }
 
 func containsAutoRejectedNote(notes string) bool {
