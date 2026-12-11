@@ -70,7 +70,7 @@ func TestBrowserSSOLogoutStartUsesConfiguredRegisteredValues(t *testing.T) {
 	}
 	if parsed.Scheme != "http" || parsed.Host != "127.0.0.1:18082" || parsed.Path != "/logout" ||
 		parsed.Query().Get("client_id") != "silapet-web" ||
-		parsed.Query().Get("post_logout_redirect_uri") != "http://localhost:8081/login" {
+		parsed.Query().Get("post_logout_redirect_uri") != "http://localhost:8081/" {
 		t.Fatalf("unexpected coordinated logout URL: %q", logoutURL)
 	}
 
