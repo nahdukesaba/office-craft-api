@@ -77,7 +77,8 @@ func (s *AuthService) StartBrowserSSOLogout(cancelReturn ...string) (string, err
 	}
 	query := centralURL.Query()
 	query.Set("client_id", clientID)
-	query.Set("post_logout_redirect_uri", postLogoutRedirectURI)
+	redirect.Path, redirect.RawPath, redirect.RawQuery, redirect.Fragment = "/", "", "", ""
+	query.Set("post_logout_redirect_uri", redirect.String())
 	query.Set("immediate", "1")
 	if len(cancelReturn) > 0 && cancelReturn[0] != "" {
 		if sanitized := sanitizeBrowserSSOCancelReturn(cancelReturn[0]); sanitized != "" {

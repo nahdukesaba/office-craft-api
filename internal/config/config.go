@@ -85,7 +85,7 @@ func Load() *Config {
 		SSOBaseURL:                     getEnv("SSO_BASE_URL", "http://127.0.0.1:8082"),
 		SSOClientID:                    getEnv("SSO_CLIENT_ID", "silapet-web"),
 		SSORedirectURI:                 getEnv("SSO_REDIRECT_URI", "http://localhost:8081/auth/sso/callback"),
-		SSOPostLogoutRedirectURI:       getEnv("SSO_POST_LOGOUT_REDIRECT_URI", "http://localhost:8081/login"),
+		SSOPostLogoutRedirectURI:       getEnv("SSO_POST_LOGOUT_REDIRECT_URI", "http://localhost:8081/"),
 		SSOFlowHMACKey:                 getEnv("SSO_FLOW_HMAC_KEY", ""),
 		SSOFlowTTL:                     getEnvDuration("SSO_FLOW_TTL", 5*time.Minute),
 		SSOIntrospectionSecret:         getEnv("SSO_INTROSPECTION_SECRET", ""),

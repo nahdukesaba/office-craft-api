@@ -32,6 +32,10 @@ The service runs pending migrations at startup and inserts sample business resou
 
 Health check: `GET /api/health`.
 
+Reports: `GET /api/reports/bookings/insights` always returns arrays for `byResource`,
+`byDay`, and `topUsers`. Empty collections use `[]`, never `null`; an empty date
+range still returns zero counts and the daily zero-count series for its calendar days.
+
 ## Authentication routes
 
 | Route | Purpose |
@@ -78,3 +82,10 @@ go build ./...
 ## Deployment
 
 Deployment scripts are in `scripts/`. See `scripts/how-to-deploy.md` for the maintained procedure. Production deployments must preserve the server-side `.env`, run migrations, replace the binary, restart the service, and verify `/api/health`.
+
+
+## SSO navigation contract
+
+The Central widget launches the five managed apps through `/portal/launch?app=<code>`. Database `launch_url` remains a homepage. Central environment configuration owns managed callback allowlists and launch origins; Admin metadata edits preserve these runtime values and existing introspection secrets. SIJABU starts PKCE at `/?sso=1`; the other four apps use `/api/auth/sso/start`. Completed logout returns to the frontend origin root `/`.
+
+Deploy Central before the app updates. Set app post-logout URIs and Central allowlists to the frontend root. Keep local and production launch origins separate. No SQL migration is required. Verify direct login, SSO, app switching, and logout across tabs after deployment.
